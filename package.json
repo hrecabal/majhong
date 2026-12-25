@@ -1,0 +1,28 @@
+{
+  "name": "majhong-offline-tablet",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Juego completo de Mahjong (Solitario Shanghai + Tradicional 4 Jugadores vs IA) responsive en TypeScript + SVG + Capacitor 100% offline",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "pwa:icons": "node scripts/generate-pwa-icons.mjs",
+    "build": "tsc --noEmit && vite build && node scripts/inject-sw-assets.mjs",
+    "preview": "vite preview --host 0.0.0.0",
+    "preview:lan": "node scripts/local-https-server.mjs",
+    "preview:https": "node scripts/preview-https.mjs",
+    "test": "vitest run",
+    "cap:sync": "npm run build && cap sync android",
+    "cap:open": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  }
+}
