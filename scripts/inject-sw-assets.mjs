@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -28,7 +29,17 @@ if (fs.existsSync(swPath)) {
     ...assetFiles
   ];
 
+  const versionHash = crypto
+    .createHash('sha1')
+    .update(allAssets.join('|'))
+    .digest('hex')
+    .slice(0, 8);
+
   let swContent = fs.readFileSync(swPath, 'utf8');
+  swContent = swContent.replace(
+    /const CACHE_NAME = ['"][^'"]+['"];/,
+    `const CACHE_NAME = 'mahjong-imperial-pwa-${versionHash}';`
+  );
   swContent = swContent.replace(
     /const CORE_ASSETS = \[[\s\S]*?\];/,
     `const CORE_ASSETS = ${JSON.stringify(allAssets, null, 2)};`

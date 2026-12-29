@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mahjong-imperial-pwa-v3';
+const CACHE_NAME = 'mahjong-imperial-pwa-dcfefafe';
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -15,8 +15,8 @@ const CORE_ASSETS = [
   "./icons/icon-96.png",
   "./icons/icon-maskable-192.png",
   "./icons/icon-maskable-512.png",
-  "./assets/index-CtvkR2bl.js",
-  "./assets/index-jgL3nDwY.css"
+  "./assets/index-B7ws4m0T.js",
+  "./assets/index-YnSQW8sU.css"
 ];
 
 // Limpia flag 'redirected' para que Chrome nunca rechace respuestas en navegaciones PWA

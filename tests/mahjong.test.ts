@@ -17,6 +17,7 @@ import {
   getAvailableMatchingPairs,
   getHintPenaltyForState,
   getRemainingTileCount,
+  getStuckShufflePenaltyForState,
   peelSlotsIntoPairs,
   requestSolitaireHint,
   shuffleSolitaireRemaining,
@@ -187,10 +188,31 @@ describe('Diseños Completos de 144 Fichas', () => {
     });
   }
 
-  it('mezclar fichas mantiene parejas válidas disponibles', () => {
+  it('mezclar fichas mantiene parejas válidas disponibles y resta la mitad de los puntos pendientes cuando no quedan parejas libres', () => {
     const game = createNewSolitaireGame('turtle', null);
     expect(shuffleSolitaireRemaining(game)).toBe(true);
     expect(getAvailableMatchingPairs(game).length).toBeGreaterThan(0);
+    expect(game.sessionScore).toBe(0); // Había parejas disponibles: no aplica penalización por bloqueo
+
+    // Nivel 1 (15 pts por pareja): simular bloqueo con 8 fichas (4 parejas = 60 pts pendientes -> mitad = 30 pts)
+    const lvl1 = createNewSolitaireGame('turtle', 1);
+    let pairsMatched = 0;
+    while (pairsMatched < 6) {
+      const avail = getAvailableMatchingPairs(lvl1);
+      if (avail.length === 0) break;
+      tapSolitaireTile(lvl1, avail[0][0]);
+      tapSolitaireTile(lvl1, avail[0][1]);
+      pairsMatched += 1;
+    }
+    expect(getRemainingTileCount(lvl1)).toBe(8);
+    expect(lvl1.sessionScore).toBe(90);
+
+    lvl1.status = 'stuck';
+    expect(getStuckShufflePenaltyForState(lvl1)).toBe(30);
+
+    expect(shuffleSolitaireRemaining(lvl1)).toBe(true);
+    expect(lvl1.sessionScore).toBe(60); // 90 - 30 = 60
+    expect(getAvailableMatchingPairs(lvl1).length).toBeGreaterThan(0);
   });
 });
 
@@ -201,7 +223,8 @@ describe('Configuración PWA Instalable en Android (WebAPK)', () => {
 
     expect(manifest.start_url).toBe('./');
     expect(manifest.scope).toBe('./');
-    expect(manifest.display).toBe('standalone');
+    expect(manifest.display).toBe('fullscreen');
+    expect(manifest.display_override).toEqual(['fullscreen', 'standalone']);
     expect(manifest.prefer_related_applications).toBe(false);
 
     for (const icon of manifest.icons) {
@@ -430,5 +453,184 @@ describe('Celebración con Fuegos Artificiales, Sonido de Triunfo y Pantalla de 
     vi.advanceTimersByTime(2000);
     expect(onComplete).not.toHaveBeenCalled();
     vi.useRealTimers();
+  });
+});
+
+describe('Barra Lateral en Horizontal y Pantalla Completa Inmersiva en Tablet', () => {
+  it('estructura el juego con .game-shell + .topbar--game lateral en CSS landscape y solicita fullscreen inmersivo', () => {
+    const css = fs.readFileSync(path.resolve('src', 'styles', 'main.css'), 'utf8');
+    expect(css).toContain('@media (orientation: landscape)');
+    expect(css).toContain('.topbar--game');
+    expect(css).toContain('flex-direction: row');
+
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+
+    let fsEl: unknown = null;
+    const requestFullscreen = vi.fn((opts?: { navigationUI?: string }) => {
+      expect(opts).toEqual({ navigationUI: 'hide' });
+      fsEl = docElement;
+      return Promise.resolve();
+    });
+    const exitFullscreen = vi.fn(() => {
+      fsEl = null;
+      return Promise.resolve();
+    });
+
+    const docElement = {
+      setAttribute: vi.fn(),
+      requestFullscreen
+    };
+
+    (globalThis as Record<string, unknown>).window = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      devicePixelRatio: 1,
+      isSecureContext: true,
+      navigator: {},
+      location: { origin: 'https://localhost', protocol: 'https:', hostname: 'localhost' },
+      matchMedia: () => ({ matches: false }),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    };
+
+    (globalThis as Record<string, unknown>).document = {
+      get fullscreenElement() {
+        return fsEl;
+      },
+      documentElement: docElement,
+      exitFullscreen,
+      querySelector: () => null,
+      body: { appendChild: vi.fn() }
+    };
+
+    try {
+      const root = {
+        innerHTML: '',
+        addEventListener: vi.fn(),
+        querySelector: vi.fn(() => null),
+        appendChild: vi.fn()
+      } as unknown as HTMLElement;
+
+      const app = new MahjongApp(root) as unknown as {
+        startFromScratchAndPlay: (nick: string) => void;
+        handleAction: (action: string, el: HTMLElement) => void;
+        tryEnterFullscreen: () => void;
+      };
+
+      app.startFromScratchAndPlay('TabletPlayer');
+
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(root.innerHTML).toContain('class="game-shell"');
+      expect(root.innerHTML).toContain('class="topbar topbar--game"');
+      expect(root.innerHTML).toContain('data-action="toggle-fullscreen"');
+      expect(root.innerHTML).toMatch(
+        /class="stat-pill stat-pill--wide" aria-label="Fichas">[\s\S]*?<span class="stat-pill__label">Fichas<\/span>/
+      );
+      expect(root.innerHTML).toMatch(
+        /class="stat-pill stat-pill--wide" aria-label="Parejas">[\s\S]*?<span class="stat-pill__label">Parejas<\/span>/
+      );
+
+      // Si el usuario sale manualmente de pantalla completa, no se fuerza hasta que vuelva a activarla o iniciar juego
+      app.handleAction('toggle-fullscreen', { dataset: {} } as unknown as HTMLElement);
+      expect(exitFullscreen).toHaveBeenCalledTimes(1);
+      app.tryEnterFullscreen();
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+
+      // Volver a pulsar el botón de pantalla completa la reactiva
+      app.handleAction('toggle-fullscreen', { dataset: {} } as unknown as HTMLElement);
+      expect(requestFullscreen).toHaveBeenCalledTimes(2);
+    } finally {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+    }
+  });
+
+  it('garantiza que todas las fichas caben íntegramente en el viewBox SVG y el lienzo no desborda la pantalla', () => {
+    const css = fs.readFileSync(path.resolve('src', 'styles', 'main.css'), 'utf8');
+    expect(css).toMatch(/#app\s*\{[\s\S]*?position:\s*fixed;/);
+    expect(css).toMatch(/\.solitaire-stage\s*\{[\s\S]*?position:\s*relative;[\s\S]*?overflow:\s*hidden;/);
+    expect(css).toMatch(/\.solitaire-svg\s*\{[\s\S]*?position:\s*absolute;/);
+
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+
+    (globalThis as Record<string, unknown>).window = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      devicePixelRatio: 1,
+      isSecureContext: true,
+      navigator: {},
+      location: { origin: 'https://localhost', protocol: 'https:', hostname: 'localhost' },
+      matchMedia: () => ({ matches: false }),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    };
+
+    (globalThis as Record<string, unknown>).document = {
+      documentElement: { setAttribute: vi.fn() },
+      querySelector: () => null,
+      body: { appendChild: vi.fn() }
+    };
+
+    try {
+      const root = {
+        innerHTML: '',
+        addEventListener: vi.fn(),
+        querySelector: vi.fn(() => null),
+        appendChild: vi.fn()
+      } as unknown as HTMLElement;
+
+      const app = new MahjongApp(root) as unknown as {
+        startFromScratchAndPlay: (nick: string) => void;
+        solitaireState: ReturnType<typeof createNewSolitaireGame>;
+        render: () => void;
+      };
+
+      app.startFromScratchAndPlay('FitTest');
+
+      const statesToCheck = [
+        ...CAREER_LEVELS.map((l) => createNewSolitaireGame('turtle', l.level)),
+        ...SOLITAIRE_LAYOUTS.map((l) => createNewSolitaireGame(l.id, null))
+      ];
+
+      for (const st of statesToCheck) {
+        // Seleccionar la ficha más alta/superior para incluir el desplazamiento LiftSelect (-6)
+        const topTile = [...st.tiles].sort((a, b) => a.gy * 67 - a.gz * 11 - (b.gy * 67 - b.gz * 11))[0];
+        st.selectedUid = topTile.uid;
+        app.solitaireState = st;
+        app.render();
+
+        const vbMatch = root.innerHTML.match(
+          /<svg class="solitaire-svg" viewBox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)"/
+        );
+        expect(vbMatch).not.toBeNull();
+        const vbX = Number(vbMatch![1]);
+        const vbY = Number(vbMatch![2]);
+        const vbRight = vbX + Number(vbMatch![3]);
+        const vbBottom = vbY + Number(vbMatch![4]);
+
+        for (const t of st.tiles) {
+          const tx = t.gx * 49 - t.gz * 11;
+          const ty = t.gy * 67 - t.gz * 11 + (st.selectedUid === t.uid ? -6 : 0);
+          // Borde izquierdo/superior con trazo (1.7) y derecho/inferior con sombra 3D (+113, +151)
+          expect(tx - 1.7).toBeGreaterThanOrEqual(vbX);
+          expect(ty - 1.7).toBeGreaterThanOrEqual(vbY);
+          expect(tx + 113).toBeLessThanOrEqual(vbRight);
+          expect(ty + 151).toBeLessThanOrEqual(vbBottom);
+        }
+      }
+    } finally {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+    }
   });
 });

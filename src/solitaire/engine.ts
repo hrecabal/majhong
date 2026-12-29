@@ -232,6 +232,16 @@ export function getHintPenaltyForState(state: SolitaireGameState): number {
   return perPair * multiplier;
 }
 
+/**
+ * Penalización al mezclar cuando no quedan parejas libres:
+ * resta la mitad de los puntos pendientes por ganar de las parejas que aún quedan en el tablero.
+ */
+export function getStuckShufflePenaltyForState(state: SolitaireGameState): number {
+  const remainingPairs = Math.floor(getRemainingTileCount(state) / 2);
+  const pendingPairPoints = remainingPairs * getPointsPerPairForState(state);
+  return Math.round(pendingPairPoints / 2);
+}
+
 export function calculateVictoryTotalScore(state: SolitaireGameState): number {
   const clearBonus =
     state.careerLevel !== null ? getCareerLevelDef(state.careerLevel).clearBonus : 500;
@@ -370,6 +380,9 @@ export function shuffleSolitaireRemaining(state: SolitaireGameState): boolean {
   const activeTiles = state.tiles.filter((t) => !t.removed);
   if (activeTiles.length < 2) return false;
 
+  const wasStuck = state.status === 'stuck' || getAvailableMatchingPairs(state).length === 0;
+  const penalty = wasStuck ? getStuckShufflePenaltyForState(state) : 0;
+
   const currentSlots: BoardSlot[] = activeTiles.map((t) => ({
     gx: t.gx,
     gy: t.gy,
@@ -404,6 +417,9 @@ export function shuffleSolitaireRemaining(state: SolitaireGameState): boolean {
   state.selectedUid = null;
   state.hintPair = null;
   state.shufflesUsed += 1;
+  if (penalty > 0) {
+    state.sessionScore -= penalty;
+  }
   refreshGameStatus(state);
   return true;
 }

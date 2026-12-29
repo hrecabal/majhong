@@ -31,6 +31,7 @@ import {
   getRemainingTileCount,
   getSlotsForGame,
   getSortedRenderTiles,
+  getStuckShufflePenaltyForState,
   requestSolitaireHint,
   shuffleSolitaireRemaining,
   tapSolitaireTile,
@@ -95,6 +96,7 @@ export class MahjongApp {
   private activeHelpBtn: HTMLElement | null = null;
   private isCelebratingWin = false;
   private cancelFireworks: (() => void) | null = null;
+  private autoFullscreenEnabled = true;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -201,8 +203,70 @@ export class MahjongApp {
     this.isCelebratingWin = false;
   }
 
+  private getFullscreenElement(): Element | null {
+    if (typeof document === 'undefined') return null;
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+  }
+
+  /** Intenta activar pantalla completa inmersiva ocultando barras y menús de la tablet */
+  public tryEnterFullscreen(): void {
+    if (!this.autoFullscreenEnabled || typeof document === 'undefined') return;
+    if (this.getFullscreenElement()) return;
+
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (!docEl) return;
+
+    if (typeof docEl.requestFullscreen === 'function') {
+      try {
+        const res = docEl.requestFullscreen({ navigationUI: 'hide' });
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {
+        // Ignorar si el navegador requiere un gesto directo adicional
+      }
+    } else if (typeof docEl.webkitRequestFullscreen === 'function') {
+      try {
+        const res = docEl.webkitRequestFullscreen();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // noop
+      }
+    }
+  }
+
+  private toggleFullscreenManual(): void {
+    if (typeof document === 'undefined') return;
+    const doc = document as Document & { webkitExitFullscreen?: () => Promise<void> | void };
+
+    if (!this.getFullscreenElement()) {
+      this.autoFullscreenEnabled = true;
+      this.tryEnterFullscreen();
+    } else {
+      this.autoFullscreenEnabled = false;
+      if (typeof doc.exitFullscreen === 'function') {
+        void doc.exitFullscreen().catch(() => {});
+      } else if (typeof doc.webkitExitFullscreen === 'function') {
+        try {
+          const res = doc.webkitExitFullscreen();
+          if (res && typeof (res as Promise<void>).catch === 'function') {
+            (res as Promise<void>).catch(() => {});
+          }
+        } catch {
+          // noop
+        }
+      }
+    }
+  }
+
   /** Muestra durante 2 segundos exactos la animación grande con solo el signo menos y el número */
   private showHintPenaltyAnimation(penalty: number): void {
+    if (penalty <= 0 || typeof document === 'undefined' || !document.body) return;
     const existing = document.querySelector('.hint-penalty-fx');
     if (existing) existing.remove();
     if (this.hintFxTimerId !== null) {
@@ -237,6 +301,14 @@ export class MahjongApp {
     this.root.addEventListener('click', (ev) => {
       const target = ev.target as HTMLElement | null;
       if (!target) return;
+
+      if (
+        this.screen === 'solitaire' &&
+        !target.closest('[data-action="toggle-fullscreen"]') &&
+        !target.closest('[data-action="install-pwa"]')
+      ) {
+        this.tryEnterFullscreen();
+      }
 
       const hBtn = target.closest<HTMLElement>('[data-help-tip]');
       if (hBtn) {
@@ -275,6 +347,8 @@ export class MahjongApp {
       soundEngine.playBlocked();
       return;
     }
+    this.autoFullscreenEnabled = true;
+    this.tryEnterFullscreen();
     this.stopWinCelebration();
     this.career = profile;
     this.solitaireState = createNewSolitaireGame('turtle', 1);
@@ -295,6 +369,8 @@ export class MahjongApp {
       soundEngine.playBlocked();
       return;
     }
+    this.autoFullscreenEnabled = true;
+    this.tryEnterFullscreen();
     this.stopWinCelebration();
     this.career = profile;
     const savedBoard = loadSolitaireState<SolitaireGameState>();
@@ -317,6 +393,7 @@ export class MahjongApp {
 
   private startCurrentCareerLevel(): void {
     if (!this.career) return;
+    this.tryEnterFullscreen();
     this.stopWinCelebration();
     this.solitaireState = createNewSolitaireGame('turtle', this.career.currentLevel);
     this.solitaireNewRecord = false;
@@ -337,6 +414,7 @@ export class MahjongApp {
       soundEngine.playBlocked();
       return;
     }
+    this.tryEnterFullscreen();
     this.stopWinCelebration();
     this.solitaireState = createNewSolitaireGame(layoutId, null);
     this.solitaireNewRecord = false;
@@ -522,10 +600,19 @@ export class MahjongApp {
         break;
 
       case 'sol-shuffle':
-        if (this.solitaireState && shuffleSolitaireRemaining(this.solitaireState)) {
-          soundEngine.playCall();
-          saveSolitaireState(this.solitaireState);
-          this.render();
+        if (this.solitaireState && this.solitaireState.status !== 'won') {
+          const wasStuck =
+            this.solitaireState.status === 'stuck' ||
+            getAvailableMatchingPairs(this.solitaireState).length === 0;
+          const penalty = wasStuck ? getStuckShufflePenaltyForState(this.solitaireState) : 0;
+          if (shuffleSolitaireRemaining(this.solitaireState)) {
+            soundEngine.playCall();
+            saveSolitaireState(this.solitaireState);
+            this.render();
+            if (penalty > 0) {
+              this.showHintPenaltyAnimation(penalty);
+            }
+          }
         }
         break;
 
@@ -564,11 +651,7 @@ export class MahjongApp {
       }
 
       case 'toggle-fullscreen':
-        if (!document.fullscreenElement) {
-          void document.documentElement.requestFullscreen?.().catch(() => {});
-        } else {
-          void document.exitFullscreen?.().catch(() => {});
-        }
+        this.toggleFullscreenManual();
         break;
 
       case 'install-pwa':
@@ -864,13 +947,13 @@ export class MahjongApp {
     for (const slot of slots) {
       const px = slot.gx * 49 - slot.gz * 11;
       const py = slot.gy * 67 - slot.gz * 11;
-      if (px < minX) minX = px;
-      if (py < minY) minY = py;
+      if (px - 2 < minX) minX = px - 2;
+      if (py - 8 < minY) minY = py - 8;
       if (px + 114 > maxX) maxX = px + 114;
-      if (py + 151 > maxY) maxY = py + 151;
+      if (py + 152 > maxY) maxY = py + 152;
     }
 
-    const pad = 24;
+    const pad = 12;
     const vbX = Math.floor(minX - pad);
     const vbY = Math.floor(minY - pad);
     const vbW = Math.ceil(maxX - minX + pad * 2);
@@ -894,6 +977,7 @@ export class MahjongApp {
       )
       .join('');
 
+    const stuckPenalty = st.status === 'stuck' ? getStuckShufflePenaltyForState(st) : 0;
     const stuckBanner =
       st.status === 'stuck'
         ? `
@@ -902,7 +986,7 @@ export class MahjongApp {
           <button type="button" class="btn btn--primary btn--sm" data-action="sol-shuffle">${uiIcon(
             'shuffle',
             16
-          )} Mezclar</button>
+          )} Mezclar (-${stuckPenalty} pts)</button>
           <button type="button" class="btn btn--sm" data-action="sol-undo" ${
             st.undoStack.length === 0 ? 'disabled' : ''
           }>${uiIcon('undo', 16)} Deshacer</button>
@@ -950,59 +1034,67 @@ export class MahjongApp {
         : '';
 
     return `
-      <header class="topbar">
-        <div class="topbar__left">
-          <button type="button" class="btn btn--sm btn--icon" data-action="go-start" aria-label="Inicio">${uiIcon(
-            'back',
-            18
-          )}</button>
-          <span class="stat-pill"><strong>${escapeHtml(
-            this.career?.nickname ?? ''
-          )} · ${boardLabel}</strong></span>
-          <span class="stat-pill" aria-label="Fichas">${uiIcon('tiles', 15)} <strong>${remaining}</strong></span>
-          <span class="stat-pill" aria-label="Parejas">${uiIcon('pairs', 15)} <strong>${
+      <div class="game-shell">
+        <header class="topbar topbar--game">
+          <div class="topbar__left">
+            <button type="button" class="btn btn--sm btn--icon topbar__back-btn" data-action="go-start" aria-label="Inicio">${uiIcon(
+              'back',
+              18
+            )}</button>
+            <span class="stat-pill stat-pill--wide stat-pill--player" title="${escapeHtml(
+              this.career?.nickname ?? ''
+            )} · ${boardLabel}"><strong>${escapeHtml(
+              this.career?.nickname ?? ''
+            )} · ${boardLabel}</strong></span>
+            <span class="stat-pill stat-pill--wide" aria-label="Fichas">${uiIcon('tiles', 15)} <span class="stat-pill__label">Fichas</span> <strong>${remaining}</strong></span>
+            <span class="stat-pill stat-pill--wide" aria-label="Parejas">${uiIcon('pairs', 15)} <span class="stat-pill__label">Parejas</span> <strong>${
       availablePairs.length
     }</strong></span>
-          <span class="stat-pill" aria-label="Puntos">${uiIcon('star', 14)} <strong>${
+            <span class="stat-pill stat-pill--wide" aria-label="Puntos">${uiIcon('star', 14)} <strong>${
       st.sessionScore >= 0 ? '+' : ''
     }${st.sessionScore}</strong></span>
-          <span class="stat-pill" aria-label="Tiempo">${uiIcon('clock', 15)} <strong id="sol-timer-val">${formatTime(
+            <span class="stat-pill stat-pill--wide" aria-label="Tiempo">${uiIcon('clock', 15)} <strong id="sol-timer-val">${formatTime(
       st.elapsedSec
     )}</strong></span>
-          ${helpBtn('Fichas restantes · Parejas libres · Puntos ganados · Tiempo')}
-        </div>
-        <div class="topbar__right">
-          <button type="button" class="btn btn--sm" data-action="sol-hint" aria-label="Pista" ${
-            availablePairs.length === 0 ? 'disabled' : ''
-          }>${uiIcon('hint', 17)} <span class="hide-label-sm">Pista</span></button>
-          <button type="button" class="btn btn--sm btn--icon" data-action="sol-undo" aria-label="Deshacer" ${
-            st.undoStack.length === 0 || st.status === 'won' ? 'disabled' : ''
-          }>${uiIcon('undo', 17)}</button>
-          <button type="button" class="btn btn--sm btn--icon" data-action="sol-shuffle" aria-label="Mezclar" ${
-            remaining < 2 ? 'disabled' : ''
-          }>${uiIcon('shuffle', 17)}</button>
-          <button type="button" class="btn btn--sm btn--icon" data-action="restart-current" aria-label="Reiniciar">${uiIcon(
-            'restart',
-            17
-          )}</button>
-          <button type="button" class="btn btn--sm btn--icon" data-action="open-modal" data-modal="settings" aria-label="Ajustes">${uiIcon(
-            'palette',
-            17
-          )}</button>
-          <button type="button" class="btn btn--sm btn--icon" data-action="toggle-sound" aria-label="Sonido">${uiIcon(
-            this.settings.soundEnabled ? 'volume-on' : 'volume-off',
-            17
-          )}</button>
-        </div>
-      </header>
+            ${helpBtn('Fichas restantes · Parejas libres · Puntos ganados · Tiempo')}
+          </div>
+          <div class="topbar__right">
+            <button type="button" class="btn btn--sm topbar__hint-btn" data-action="sol-hint" aria-label="Pista" ${
+              availablePairs.length === 0 ? 'disabled' : ''
+            }>${uiIcon('hint', 17)} <span class="hide-label-sm">Pista</span></button>
+            <button type="button" class="btn btn--sm btn--icon" data-action="sol-undo" aria-label="Deshacer" ${
+              st.undoStack.length === 0 || st.status === 'won' ? 'disabled' : ''
+            }>${uiIcon('undo', 17)}</button>
+            <button type="button" class="btn btn--sm btn--icon" data-action="sol-shuffle" aria-label="Mezclar" ${
+              remaining < 2 ? 'disabled' : ''
+            }>${uiIcon('shuffle', 17)}</button>
+            <button type="button" class="btn btn--sm btn--icon" data-action="restart-current" aria-label="Reiniciar">${uiIcon(
+              'restart',
+              17
+            )}</button>
+            <button type="button" class="btn btn--sm btn--icon" data-action="open-modal" data-modal="settings" aria-label="Ajustes">${uiIcon(
+              'palette',
+              17
+            )}</button>
+            <button type="button" class="btn btn--sm btn--icon" data-action="toggle-sound" aria-label="Sonido">${uiIcon(
+              this.settings.soundEnabled ? 'volume-on' : 'volume-off',
+              17
+            )}</button>
+            <button type="button" class="btn btn--sm btn--icon" data-action="toggle-fullscreen" aria-label="Pantalla completa">${uiIcon(
+              'fullscreen',
+              17
+            )}</button>
+          </div>
+        </header>
 
-      <main class="solitaire-stage">
-        <svg class="solitaire-svg" viewBox="${vbX} ${vbY} ${vbW} ${vbH}" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
-          ${buildSharedSvgDefs(this.settings.showCornerIndices)}
-          ${tilesSvg}
-        </svg>
-        ${stuckBanner}
-      </main>
+        <main class="solitaire-stage">
+          <svg class="solitaire-svg" viewBox="${vbX} ${vbY} ${vbW} ${vbH}" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+            ${buildSharedSvgDefs(this.settings.showCornerIndices)}
+            ${tilesSvg}
+          </svg>
+          ${stuckBanner}
+        </main>
+      </div>
       ${winOverlay}
     `;
   }
